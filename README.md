@@ -37,7 +37,7 @@ configs/               全部实验 JSON 配置
 |---|---|---|
 | 运行离线代理实验 | Python 3.11 | 不需要 GPU 和 LLM API |
 | 运行 Vector/LightRAG/PathRAG 正式实验 | Python 3.11 | 需要 BGE-M3；生成和评估需要 API Key |
-| 启动 Medical Web 工作台 | Python 3.10 + Node.js | 需要 BGE-M3；真实问答需要 API Key |
+| 启动 Medical Web 工作台 | Python 3.10.20；Node 24.16.0 已验证 | 需要 BGE-M3；真实问答需要 API Key |
 
 三个运行环境统一使用 `scikit-learn==1.7.2`，LightRAG 统一从仓库内的
 `deps/LightRAG` 安装。需要运行测试时，在对应环境中额外安装：
@@ -64,7 +64,7 @@ bash result/phase1_proxy/code/run_phase1.sh
 conda create -n graph2026-official python=3.11 pip -y
 conda activate graph2026-official
 python -m pip install -r requirements-official-api.txt
-bash src/backend/common/fetch_benchmark.sh
+python -m src.backend.common.setup_official_sources
 ```
 
 将 BGE-M3 放在 `models/bge-m3/`，并仅通过环境变量提供密钥：
@@ -86,33 +86,54 @@ OFFICIAL_PYTHON="$CONDA_PREFIX/bin/python" \
 
 ### C. Medical Web 工作台
 
-```bash
-conda create -n medical-workbench python=3.10 pip -y
-conda activate medical-workbench
-python -m pip install -r requirements-medical.txt
-python src/backend/scripts/prepare_medical.py \
-  --repo . --ref HEAD --output src/backend/data/medical
+推荐使用 **uv + 独立 `.venv` + CPU PyTorch**。完整首次安装步骤见
+[Medical 工作台手册](file/MEDICAL_WORKBENCH.md)，包含缓存位置、固定版本模型下载、
+权重校验和故障排查。以下为 PowerShell 常用命令，先按手册设置缓存变量；
+已有正常环境不要重复创建。
+
+```powershell
+uv python install 3.10.20
+uv venv --python 3.10.20 .venv
+uv pip install --python .venv/Scripts/python.exe torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+uv pip install --python .venv/Scripts/python.exe -r requirements-medical.txt -r requirements-dev.txt
+uv pip check --python .venv/Scripts/python.exe
 ```
 
-将 BGE-M3 放在 `models/bge-m3/` 后，先执行不调用 API 的预检：
+`requirements-medical.txt` 自动引用 [已验证版本约束](constraints-medical-py310.txt)。
+关键版本为 PyTorch 2.6.0、Transformers 4.57.6、NumPy 2.2.6、
+scikit-learn 1.7.2、joblib 1.5.2。这套环境与 Python 3.11 的实验路线独立，
+不要把另外两份 requirements 混装进来。
 
-```bash
-python src/backend/scripts/serve_web.py --check \
-  --medical-bundle src/backend/data/medical \
-  --medical-embedding-path models/bge-m3 \
-  --medical-pathrag-root deps/PathRAG
+按手册将固定 revision 的 BGE-M3 下载至 `models/bge-m3/` 后，导入仓库已有索引和
+加权 BGE 选择头，再预检。已有 bundle 不要重复导入；导入器拒绝覆盖已有目录。
+
+```powershell
+& .\.venv\Scripts\python.exe src/backend/scripts/prepare_medical.py --repo . --ref HEAD --output src/backend/data/medical
+& .\.venv\Scripts\python.exe src/backend/scripts/serve_web.py --check --port 18000 --medical-bundle src/backend/data/medical --medical-embedding-path models/bge-m3 --medical-pathrag-root deps/PathRAG
 ```
 
-预检通过后去掉 `--check` 启动后端；另开终端启动前端：
+预检通过后，在这个终端启动后端，并保持终端运行：
 
-```bash
-cd src/frontend
+```powershell
+& .\.venv\Scripts\python.exe -u src/backend/scripts/serve_web.py --port 18000 --medical-bundle src/backend/data/medical --medical-embedding-path models/bge-m3 --medical-pathrag-root deps/PathRAG
+```
+
+另开 PowerShell，从仓库根目录启动前端（同样按手册设置临时目录与 npm 缓存）：
+
+```powershell
+$env:API_PROXY_TARGET = 'http://127.0.0.1:18000'
+Set-Location src/frontend
 npm ci
-npm run dev
+npm run dev -- --host 127.0.0.1 --port 18173 --strictPort
 ```
 
-打开 `http://127.0.0.1:5173`，在页面的 API 设置中填写 DeepSeek Key。模型权重、
-API Key、运行时 bundle 和查询缓存都不会提交到 Git。
+打开 [工作台](http://127.0.0.1:18173/)，在页面 API 设置中配置模型服务。
+前端依赖要求 Node `^20.19.0 || >=22.12.0`。本手册显式设置前后端为 18173/18000，
+代码默认值仍为 5173/8000；不要省略代理设置后只修改后端端口。
+
+LightRAG 与 PathRAG 共用 3,396 节点 / 5,693 关系 / 199 Chunk 的 Medical 图谱。
+模型权重、API Key、运行时 bundle 和查询缓存不入 Git；查询历史不会随仓库克隆恢复。
+预检和本地检索检查不等于外部模型问答已经验证。
 
 ## 阶段一：可复现离线代理实验（历史快照）
 
@@ -158,7 +179,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 bash src/backend/common/fetch_benchmark.sh
 bash result/phase1_proxy/code/run_phase1.sh
-python -m unittest discover -s test -v
+python -m unittest test.test_core -v
 ```
 
 如果已经有官方benchmark仓库：
@@ -220,14 +241,11 @@ Q(r,q) >= max_r Q(r,q) - 0.02
 - HKUDS LightRAG `v1.5.7` / `28ff1b05f2ac3f3e6fa14dd2cd33656579bd0c9c`；
 - BUPT-GAMMA PathRAG `32567bfc93605b8393996d5fa9ccdc0edbb865b2`。
 
-上游依赖已随仓库提供精简副本(`deps/LightRAG`、`deps/PathRAG`)；如需重新拉取：
+上游依赖已随仓库提供精简副本(`deps/LightRAG`、`deps/PathRAG`)。
+下面的准备工具会检查已有副本的版本标记；目录缺失时克隆并固定到上述提交：
 
 ```bash
-bash src/backend/common/fetch_benchmark.sh
-git clone --depth 1 --branch v1.5.7 \
-  https://github.com/HKUDS/LightRAG.git deps/LightRAG
-git clone --depth 1 \
-  https://github.com/BUPT-GAMMA/PathRAG.git deps/PathRAG
+python -m src.backend.common.setup_official_sources
 ```
 
 建议创建独立环境：
@@ -308,26 +326,35 @@ Qwen2.5-VL-7B，报告会明确标注潜在自评偏差。
 FastAPI + React/Cytoscape 工作台,在 LightRAG / PathRAG 共享的 Medical 知识图谱上做
 检索问答演示,展示 vector / LightRAG / PathRAG / Adaptive 四种方法。
 
-```bash
-# 后端(仓库根目录)
-python src/backend/scripts/serve_web.py --port 8000 \
-  --medical-bundle src/backend/data/medical \
-  --medical-embedding-path <BGE-M3 权重目录> \
-  --medical-pathrag-root deps/PathRAG
-# 前端
-cd src/frontend && npm ci && npm run dev
-```
-
-导入索引与模型、preflight、四方法验证、常见问题见
-[file/WORKBENCH_README.md](file/WORKBENCH_README.md) 与
-[file/MEDICAL_WORKBENCH.md](file/MEDICAL_WORKBENCH.md)。
+安装和启动统一按上面的 [Quick Start C](#c-medical-web-工作台) 与
+[完整手册](file/MEDICAL_WORKBENCH.md)；功能概览见
+[file/WORKBENCH_README.md](file/WORKBENCH_README.md)。Adaptive 当前使用
+BGE-M3 CLS + 加权 Logistic Regression，旧 TF-IDF 实验属于历史路线。
 
 ## 测试
 
+Medical 工作台（Python 3.10，先按手册配置缓存目录）：
+
+```powershell
+uv pip install --python .venv/Scripts/python.exe -r requirements-medical.txt -r requirements-dev.txt
+& .\.venv\Scripts\python.exe -m pytest test/workbench -q
+```
+
+正式实验与选择头（独立 Python 3.11 环境）：
+
 ```bash
-python -m pip install -r requirements-dev.txt
-python -m pytest test -q                  # 官方流水线、选择头与工作台测试
-cd src/frontend && npm ci && npm run build # 前端锁定依赖、类型检查与生产构建
+python -m pip install -r requirements-official-api.txt -r requirements-dev.txt
+python -m pytest test --ignore=test/workbench -q
+```
+
+前端锁定依赖、类型检查与生产构建：
+
+```bash
+cd src/frontend
+npm ci
+npm run build
 ```
 
 根目录 `pytest.ini` 已设置 `pythonpath = . src/backend`,使 `src.*` 与工作台的 `app.*` 均可导入。
+工作台环境不包含全部实验依赖，不应直接运行全仓库 `pytest test -q`。
+`src/frontend/qa/*.js` 是历史浏览器片段，部分未拦截流式查询；不要将其当作不调用 API 的离线测试入口。

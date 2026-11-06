@@ -6,6 +6,7 @@ __pycache__/
 .venv/
 .venv_official/
 .venv_api/
+.runtime/
 models/
 data/vendor/
 PathRAG.log
@@ -24,6 +25,7 @@ src/backend/data/active/
 src/backend/data/workspace/
 src/backend/data/workspace_backups/
 src/backend/data/runs.sqlite3*
+src/backend/data/medical/
 exports/*.zip
 .superpowers/
 .worktrees/

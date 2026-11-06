@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import tarfile
@@ -67,9 +68,23 @@ def export_bundle(repo: Path, ref: str, output: Path):
                 payload = source.extractfile(member).read()
                 if payload.startswith(b"version https://git-lfs.github.com/spec/"):
                     raise ValueError(f"Git LFS pointer instead of actual asset: {member.name}")
+                if member.name in ADAPTER_SOURCES:
+                    # The runtime bundle keeps a flat package, unlike the repository layout.
+                    # Hash the emitted bytes below; historical adapters remain untouched.
+                    payload = re.sub(
+                        rb"(?m)^from \.\.common\.(base|model_client)([ \t]+import[ \t])",
+                        rb"from .\1\2", payload,
+                    )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(payload)
                 files[relative] = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+        initializer = "vendor/official_backends/__init__.py"
+        if initializer not in files:
+            payload = b'"""Exported Medical runtime adapters."""\n'
+            target = staging / initializer
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+            files[initializer] = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
         manifest = {
             "schema_version": 1, "source_commit": commit,
             "source_repository": "https://github.com/Jiejiezi-jie/2026graph",
